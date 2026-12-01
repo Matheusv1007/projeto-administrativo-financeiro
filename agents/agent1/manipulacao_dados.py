@@ -146,6 +146,45 @@ SCHEMA_NOTA_FISCAL = {
 }
 
 
+def normalizar_parcelas(dados):
+    """
+    Garante que o JSON da extracao sempre traga ao menos uma parcela,
+    com a mesma regra usada no lancamento: nota a vista ou sem
+    duplicatas vira uma parcela unica com o valor total da nota e
+    vencimento na data de emissao.
+    """
+
+    parcelas = [
+        parcela
+        for parcela in dados.get("parcelas") or []
+        if isinstance(parcela, dict)
+    ]
+
+    if not parcelas:
+        parcelas = [{}]
+
+    if len(parcelas) == 1:
+        parcela = parcelas[0]
+
+        if not parcela.get("dataVencimento"):
+            parcela["dataVencimento"] = dados.get("dataEmissao")
+
+        if parcela.get("valor") is None:
+            parcela["valor"] = dados.get("valorTotal")
+
+    dados["parcelas"] = [
+        {
+            "numero": numero,
+            "dataVencimento": parcela.get("dataVencimento"),
+            "valor": parcela.get("valor")
+        }
+        for numero, parcela in enumerate(parcelas, start=1)
+    ]
+    dados["quantidadeParcelas"] = len(dados["parcelas"])
+
+    return dados
+
+
 class Agent1:
     """
     Agente responsável pela extração dos dados da nota fiscal.
@@ -182,7 +221,7 @@ class Agent1:
         1. Não invente informações.
 
         2. Quando uma informação não estiver presente no documento,
-           retorne null.
+           retorne null (exceto parcelas, ver regra 9).
 
         3. Em descricaoProdutos, informe somente a descrição dos produtos.
 
@@ -199,6 +238,22 @@ class Agent1:
         8. O campo cpf deve conter somente CPF de pessoa física.
            Se o documento apresentar um CNPJ para o destinatário,
            retorne null no campo cpf.
+
+        9. PARCELAS: procure no quadro "FATURA/DUPLICATAS" do DANFE
+           (também pode aparecer como "FATURA", "DUPLICATAS",
+           "CONDIÇÃO DE PAGAMENTO" ou "VENCIMENTO").
+           Cada duplicata traz número, vencimento e valor, em
+           formatos como "001: 17/10/2025 R$3.086,75;",
+           "001/3 - 10/11/2026 - 1.500,00" ou
+           "Nº 1 Venc. 10/11/2026 Valor 1.500,00".
+           - Retorne uma parcela para cada duplicata, em ordem de
+             vencimento, com numero sequencial 1, 2, 3...
+           - Se a nota indicar pagamento à vista ou não tiver
+             duplicatas, retorne exatamente uma parcela com
+             numero 1, dataVencimento igual à data de emissão e
+             valor igual ao valor total da nota.
+           - quantidadeParcelas deve ser a quantidade de parcelas
+             retornadas (nunca 0).
         """
 
         dados = self.gemini.gerar_json_com_pdf(
@@ -207,10 +262,7 @@ class Agent1:
             schema=SCHEMA_NOTA_FISCAL
         )
 
-        # Calcula a quantidade de parcelas encontrada
-        parcelas = dados.get("parcelas", [])
-
-        dados["quantidadeParcelas"] = len(parcelas)
+        normalizar_parcelas(dados)
 
         # Validação adicional do CPF
         cpf = dados.get("faturado", {}).get("cpf")
