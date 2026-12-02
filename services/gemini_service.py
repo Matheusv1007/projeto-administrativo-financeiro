@@ -10,6 +10,14 @@ from google.genai import types, errors
 # Carrega as variáveis do arquivo .env
 load_dotenv()
 
+MODELO_EMBEDDING = os.getenv(
+    "GEMINI_EMBEDDING_MODEL",
+    "gemini-embedding-001"
+)
+
+# Vetores menores ocupam menos espaco no banco e mantem boa qualidade.
+DIMENSAO_EMBEDDING = 768
+
 
 class GeminiService:
     """
@@ -209,3 +217,68 @@ class GeminiService:
         return self._converter_resposta_para_json(
             response
         )
+
+    def gerar_texto(self, prompt):
+        """
+        Envia um prompt de texto e devolve a resposta escrita.
+
+        Utilizado pelo Agent3 (consulta RAG).
+        """
+
+        response = self._executar_com_retry(
+            lambda: self.client.models.generate_content(
+                model=self.model,
+                contents=prompt,
+
+                # Com a execucao de codigo o modelo calcula somas e
+                # contagens em Python. Sem ela, errava totais.
+                config=types.GenerateContentConfig(
+                    tools=[
+                        types.Tool(
+                            code_execution=types.ToolCodeExecution()
+                        )
+                    ]
+                )
+            )
+        )
+
+        # A resposta mistura texto, codigo gerado e resultado da
+        # execucao; para o usuario interessa so o texto.
+        partes = (
+            response.candidates[0].content.parts
+            if response.candidates and response.candidates[0].content
+            else None
+        ) or []
+        texto = "".join(
+            parte.text
+            for parte in partes
+            if parte.text and not parte.thought
+        ).strip()
+
+        if not texto:
+            raise ValueError(
+                "O Gemini não retornou conteúdo."
+            )
+
+        return texto
+
+    def gerar_embeddings(self, textos, tipo_tarefa):
+        """
+        Converte textos em vetores (embeddings), um por texto.
+
+        tipo_tarefa: RETRIEVAL_DOCUMENT para os documentos
+        indexados e RETRIEVAL_QUERY para a pergunta.
+        """
+
+        response = self._executar_com_retry(
+            lambda: self.client.models.embed_content(
+                model=MODELO_EMBEDDING,
+                contents=textos,
+                config=types.EmbedContentConfig(
+                    task_type=tipo_tarefa,
+                    output_dimensionality=DIMENSAO_EMBEDDING
+                )
+            )
+        )
+
+        return [embedding.values for embedding in response.embeddings]

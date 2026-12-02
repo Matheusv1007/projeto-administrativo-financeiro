@@ -1,0 +1,154 @@
+{% extends "base.html" %}
+
+{% block titulo %}Consulta Inteligente (RAG){% endblock %}
+
+{% block conteudo %}
+    <h2 class="titulo-pagina">Consulta Inteligente (RAG)</h2>
+
+    <p class="text-body-secondary">
+        Fa&ccedil;a perguntas sobre as contas cadastradas.
+        O sistema recupera as contas relevantes no banco de dados
+        e o Gemini escreve a resposta com base nelas.
+    </p>
+
+    <section class="card shadow-sm mb-4">
+        <div class="card-header">
+            <span class="titulo-card">Pergunta</span>
+        </div>
+
+        <div class="card-body">
+            <form id="formConsulta">
+
+                <div class="mb-3">
+                    <label class="form-label" for="pergunta">Pergunta</label>
+
+                    <textarea
+                        class="form-control"
+                        id="pergunta"
+                        rows="3"
+                        maxlength="500"
+                        placeholder="Ex.: Quanto foi gasto com o POSTO TREVO em 2026?"
+                        required
+                    ></textarea>
+
+                    <div class="form-text text-end">
+                        <span id="contador">0</span>/500 caracteres
+                    </div>
+                </div>
+
+                <div class="mb-3">
+                    <span class="form-label d-block">Forma de busca</span>
+
+                    <div class="btn-group" role="group" aria-label="Forma de busca">
+                        <input
+                            class="btn-check"
+                            type="radio"
+                            name="modo"
+                            id="modoSimples"
+                            value="simples"
+                            checked
+                        >
+                        <label class="btn btn-outline-primary" for="modoSimples">
+                            <i class="bi bi-search"></i> RAG Simples
+                        </label>
+
+                        <input
+                            class="btn-check"
+                            type="radio"
+                            name="modo"
+                            id="modoSemantico"
+                            value="semantico"
+                        >
+                        <label class="btn btn-outline-primary" for="modoSemantico">
+                            <i class="bi bi-diagram-3"></i> RAG Embeddings (sem&acirc;ntica)
+                        </label>
+                    </div>
+
+                    <div class="form-text" id="explicacaoModo"></div>
+                </div>
+
+                <div class="mb-3">
+                    <label class="form-label" for="apiKey">
+                        Chave da API Gemini
+                    </label>
+
+                    <input
+                        class="form-control"
+                        type="password"
+                        id="apiKey"
+                        autocomplete="new-password"
+                        spellcheck="false"
+                        placeholder="Cole sua chave aqui"
+                        required
+                    >
+
+                    <div class="form-text">
+                        A chave &eacute; usada somente nas requisi&ccedil;&otilde;es
+                        desta p&aacute;gina e n&atilde;o &eacute; armazenada.
+                    </div>
+                </div>
+
+                <button class="btn btn-primary" id="botaoConsultar" type="submit">
+                    <i class="bi bi-send"></i> Consultar
+                </button>
+
+                <p id="statusConsulta" class="status-chave" aria-live="polite"></p>
+            </form>
+        </div>
+    </section>
+
+    <section class="card shadow-sm mb-4">
+        <div class="card-header">
+            <span class="titulo-card">&Iacute;ndice Sem&acirc;ntico (Embeddings)</span>
+        </div>
+
+        <div class="card-body">
+            <p class="text-body-secondary mb-3">
+                Cada conta ativa &eacute; convertida em um vetor (embedding)
+                pelo Gemini e guardada no banco. A busca sem&acirc;ntica compara
+                o vetor da pergunta com esses vetores (similaridade por cosseno).
+                O &iacute;ndice &eacute; atualizado automaticamente a cada busca
+                sem&acirc;ntica.
+            </p>
+
+            <div class="row g-3 mb-3 text-center">
+                <div class="col-4">
+                    <div class="indice-numero" id="indiceContas">-</div>
+                    <div class="indice-rotulo">Contas ativas</div>
+                </div>
+                <div class="col-4">
+                    <div class="indice-numero" id="indiceIndexadas">-</div>
+                    <div class="indice-rotulo">No &iacute;ndice</div>
+                </div>
+                <div class="col-4">
+                    <div class="indice-numero" id="indicePendentes">-</div>
+                    <div class="indice-rotulo">Pendentes</div>
+                </div>
+            </div>
+
+            <button class="btn btn-secondary" id="botaoIndice" type="button">
+                <i class="bi bi-arrow-repeat"></i> Atualizar &iacute;ndice
+            </button>
+
+            <p id="statusIndice" class="status-chave" aria-live="polite"></p>
+        </div>
+    </section>
+
+    <div class="d-flex justify-content-between align-items-center mb-3">
+        <h3 class="h5 mb-0">Respostas</h3>
+
+        <button class="btn btn-outline-secondary btn-sm" id="botaoLimpar" type="button" hidden>
+            Limpar respostas
+        </button>
+    </div>
+
+    <p class="text-body-secondary" id="semRespostas">
+        Nenhuma pergunta feita ainda.
+    </p>
+
+    <div id="respostas"></div>
+{% endblock %}
+
+{% block scripts %}
+    <script src="{{ url_for('static', filename='consulta.js') }}"></script>
+{% endblock %}
