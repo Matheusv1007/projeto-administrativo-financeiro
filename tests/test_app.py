@@ -11,6 +11,7 @@ os.environ["DATABASE_URL"] = "sqlite://"
 from sqlalchemy import func, select
 
 from app import app
+from agents.agent1.manipulacao_dados import Agent1
 from database import SessionLocal, configurar_banco
 from database.modelos import (
     Classificacao,
@@ -283,6 +284,22 @@ class LancamentoTestCase(BaseTestCase):
             ]
         )
 
+    def test_nota_a_vista_sem_duplicatas_vence_na_emissao(self):
+        nota = copy.deepcopy(NOTA)
+        nota["parcelas"] = []
+
+        self.fazer_login()
+        self.assertEqual(self.lancar(nota).status_code, 200)
+
+        with SessionLocal() as sessao:
+            parcela = sessao.scalars(select(ParcelaContas)).one()
+
+        self.assertEqual(
+            (parcela.identificacao, parcela.data_vencimento,
+             parcela.valor_parcela),
+            ("\u00daNICA", date(2026, 10, 10), Decimal("350.50"))
+        )
+
     def test_sem_classificacao_nao_lanca_nada(self):
         nota = copy.deepcopy(NOTA)
         nota["tiposDespesa"] = []
@@ -297,6 +314,53 @@ class LancamentoTestCase(BaseTestCase):
         )
         self.assertEqual(self.contar(Pessoa), 0)
         self.assertEqual(self.contar(MovimentoContas), 0)
+
+
+class ExtracaoParcelasTestCase(unittest.TestCase):
+
+    def extrair(self, retorno_gemini):
+        with patch(
+            "agents.agent1.manipulacao_dados.GeminiService"
+        ) as gemini_mock:
+            gemini_mock.return_value.gerar_json_com_pdf.return_value = (
+                retorno_gemini
+            )
+            return Agent1(api_key="chave").extrair_dados(b"pdf")
+
+    def nota_extraida(self, parcelas):
+        return {
+            "fornecedor": {"razaoSocial": "X", "fantasia": None,
+                           "cnpj": None},
+            "faturado": {"nomeCompleto": "Y", "cpf": None},
+            "numeroNotaFiscal": "1",
+            "dataEmissao": "20/10/2026",
+            "descricaoProdutos": ["OLEO DIESEL S10"],
+            "quantidadeParcelas": 0,
+            "parcelas": parcelas,
+            "valorTotal": 5776.0
+        }
+
+    def test_nota_sem_duplicatas_mostra_parcela_unica_no_json(self):
+        dados = self.extrair(self.nota_extraida([]))
+
+        self.assertEqual(dados["quantidadeParcelas"], 1)
+        self.assertEqual(
+            dados["parcelas"],
+            [{"numero": 1, "dataVencimento": "20/10/2026",
+              "valor": 5776.0}]
+        )
+
+    def test_duplicatas_sao_renumeradas_e_mantidas(self):
+        dados = self.extrair(self.nota_extraida([
+            {"numero": 7, "dataVencimento": "10/11/2026", "valor": 2888.0},
+            {"numero": 8, "dataVencimento": "10/12/2026", "valor": 2888.0}
+        ]))
+
+        self.assertEqual(dados["quantidadeParcelas"], 2)
+        self.assertEqual(
+            [(p["numero"], p["dataVencimento"]) for p in dados["parcelas"]],
+            [(1, "10/11/2026"), (2, "10/12/2026")]
+        )
 
 
 class CadastrosTestCase(BaseTestCase):

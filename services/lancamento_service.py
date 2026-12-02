@@ -222,13 +222,18 @@ def _montar_parcelas(dados, valor_total):
 
     for numero, parcela in enumerate(parcelas, start=1):
         valor = _valor(parcela.get("valor"))
+        data_vencimento = _data(parcela.get("dataVencimento"))
 
-        if valor is None and quantidade == 1:
-            valor = valor_total
+        # Parcela unica (a vista): valor total e vencimento na emissao.
+        if quantidade == 1:
+            if valor is None:
+                valor = valor_total
+            if data_vencimento is None:
+                data_vencimento = _data(dados.get("dataEmissao"))
 
         resultado.append(ParcelaContas(
             identificacao=identificacao_parcela(numero, quantidade),
-            data_vencimento=_data(parcela.get("dataVencimento")),
+            data_vencimento=data_vencimento,
             valor_parcela=valor
         ))
 

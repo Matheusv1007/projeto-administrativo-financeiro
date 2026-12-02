@@ -83,6 +83,8 @@ Responsável por receber a nota fiscal em PDF e extrair:
 - Datas de vencimento e valores das parcelas
 - Valor total
 
+As parcelas são lidas do quadro **FATURA/DUPLICATAS** do DANFE. Nota à vista ou sem duplicatas retorna uma parcela única com o valor total e vencimento na data de emissão, então o JSON nunca mostra `quantidadeParcelas: 0` e fica igual ao que é gravado no banco.
+
 ### Agent2 — Classificação
 
 Responsável por analisar os produtos extraídos pelo Agent1 e classificar a despesa conforme as categorias definidas pelo projeto.
