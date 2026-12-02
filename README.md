@@ -1,4 +1,4 @@
-# Projeto Administrativo-Financeiro — Etapas 1 e 2
+# Projeto Administrativo-Financeiro — Etapas 1, 2 e 3
 
 Projeto desenvolvido para a disciplina de **Prática de Engenharia de Software**.
 
@@ -46,6 +46,15 @@ Em todas as telas:
 
 Contas a pagar e a receber podem ter uma ou mais classificações (tipos de despesa ou de receita) e uma ou mais parcelas, com datas de vencimento distintas.
 
+Na terceira etapa foi implementada a **Consulta Inteligente (RAG)**: uma tela para digitar perguntas sobre as contas do banco de dados, com resposta elaborada pelo Gemini. Há duas formas de busca:
+
+| Forma de busca | Como recupera as contas |
+|---|---|
+| **RAG Simples** | Procura as palavras da pergunta (sem acento e sem palavras comuns) no texto de cada conta: fornecedor/cliente, faturado, produtos, classificação, número da nota e datas. As 20 contas com mais palavras encontradas vão para o Gemini. |
+| **RAG Embeddings (semântica)** | A pergunta vira um vetor (embedding) e é comparada com o vetor de cada conta por similaridade de cosseno. As 10 contas mais próximas vão para o Gemini. Encontra pelo sentido: "combustível para as máquinas" encontra notas de óleo diesel. |
+
+A tela mostra a resposta do Gemini e as **fontes consultadas** (contas usadas, com a pontuação da busca simples ou a similaridade da semântica).
+
 ---
 
 ## Tecnologias utilizadas
@@ -65,7 +74,7 @@ Contas a pagar e a receber podem ter uma ou mais classificações (tipos de desp
 
 ## Arquitetura
 
-O projeto utiliza dois agentes principais.
+O projeto utiliza três agentes principais.
 
 ### Agent1 — Extração
 
@@ -112,6 +121,16 @@ Implementados em `services/lancamento_service.py`:
 
 Caso falte razão social do fornecedor, nome do faturado, classificação da despesa ou valor total, nada é gravado e a tela informa o que não foi identificado.
 
+### Agent3 — Consulta com RAG (Etapa 3)
+
+Implementado em `agents/agent3/consulta_rag.py`, com a recuperação em `services/rag_service.py`. Segue as três etapas do RAG:
+
+1. **Retrieval**: recupera as contas ativas relevantes, pela busca simples ou pela semântica;
+2. **Augmentation**: injeta o texto das contas recuperadas no prompt, junto com a pergunta;
+3. **Generation**: o Gemini escreve a resposta usando somente essas contas. Para somas e contagens ele usa a execução de código, o que evita erros de conta.
+
+Os embeddings (`gemini-embedding-001`, 768 dimensões) ficam na tabela `embeddingmovimento`, que funciona como índice vetorial. Cada vetor guarda o hash do texto da conta: conta nova ou alterada é reindexada automaticamente na próxima busca semântica (ou pelo botão **Atualizar índice**).
+
 ---
 
 ## Banco de dados
@@ -125,6 +144,7 @@ Entidades afetadas (`database/modelos.py`):
 | `movimentocontas` | Tipo `APAGAR` ou `ARECEBER`, número da nota, data de emissão, descrição, valor total, status, cliente/fornecedor e faturado |
 | `parcelacontas` | Identificação (`ÚNICA` ou `1/2`, `2/2`...), data de vencimento, valor da parcela |
 | `movimentocontas_classificacao` | Classificações do movimento (um movimento pode ter uma ou mais) |
+| `embeddingmovimento` | Embedding (vetor) de cada movimento e hash do texto indexado, usados pela busca semântica |
 
 Cadastros criados recebem status `ATIVO`. As tabelas são criadas automaticamente na inicialização da aplicação.
 
@@ -158,6 +178,22 @@ Resultado da consulta na tela
 Criação dos cadastros inexistentes + movimento + parcelas
    ↓
 "Registro lançado com sucesso."
+```
+
+```text
+Consulta Inteligente (RAG)
+
+Pergunta + forma de busca
+   ↓
+Agent3
+   ↓
+Retrieval: busca simples (palavras) ou semântica (embedding da pergunta × índice vetorial)
+   ↓
+Augmentation: prompt = regras + contas recuperadas + pergunta
+   ↓
+Generation: Gemini escreve a resposta
+   ↓
+Resposta + fontes consultadas na tela
 ```
 
 ---
@@ -228,6 +264,23 @@ http://127.0.0.1:5000
 python -m unittest tests.test_app
 ```
 
+### 8. Notas fiscais de teste
+
+Lança 200 notas fictícias de compra (fornecedores, faturados, classificações e parcelas) no banco configurado em `DATABASE_URL` (sem ela, no SQLite local). Rodar de novo não duplica as notas.
+
+```bash
+python -m scripts.gerar_notas_teste
+python -m scripts.gerar_notas_teste --quantidade 50 --semente 7
+```
+
+### 9. Índice da busca semântica
+
+A busca semântica indexa sozinha as contas pendentes, mas o plano gratuito do Gemini aceita 100 embeddings por minuto. Para indexar muitas contas de uma vez, use o script, que espera o limite e continua (precisa de `GEMINI_API_KEY` no `.env`):
+
+```bash
+python -m scripts.indexar_embeddings
+```
+
 ---
 
 ## Deploy no Render
@@ -236,5 +289,6 @@ python -m unittest tests.test_app
 2. Copie a **Internal Database URL** do banco.
 3. No serviço web, em **Environment**, adicione `DATABASE_URL` com essa URL.
 4. Faça o deploy da branch atualizada. As tabelas são criadas na primeira inicialização.
+5. Para popular e indexar o banco do Render, rode `scripts.gerar_notas_teste` e `scripts.indexar_embeddings` localmente com `DATABASE_URL` apontando para a **External Database URL**.
 
 A tela principal mostra o **código da última atualização no GitHub** (hash do commit em execução, com link para o commit). No Render ele vem da variável `RENDER_GIT_COMMIT`, definida automaticamente a cada deploy; localmente é lido com `git rev-parse HEAD`.

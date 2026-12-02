@@ -1,6 +1,7 @@
 import os
 import secrets
 import subprocess
+import time
 from functools import wraps
 
 from flask import (
@@ -13,8 +14,11 @@ from flask import (
     url_for
 )
 
+from google.genai import errors
+
 from agents.agent1.manipulacao_dados import Agent1
 from agents.agent2.classificacao import Agent2
+from agents.agent3.consulta_rag import MODOS, Agent3
 from cadastros import cadastros
 from database import configurar_banco
 from services.lancamento_service import (
@@ -22,6 +26,7 @@ from services.lancamento_service import (
     analisar_dados,
     lancar_registro
 )
+from services.rag_service import situacao_indice
 
 
 app = Flask(__name__)
@@ -39,7 +44,14 @@ configurar_banco(os.getenv("DATABASE_URL"))
 
 app.register_blueprint(cadastros)
 
-ROTAS_JSON = ("/extrair", "/lancar")
+ROTAS_JSON = (
+    "/extrair",
+    "/lancar",
+    "/consulta/perguntar",
+    "/consulta/indice"
+)
+
+TAMANHO_MAXIMO_PERGUNTA = 500
 
 REPOSITORIO_GITHUB = (
     "https://github.com/Matheusv1007/projeto-administrativo-financeiro"
@@ -245,6 +257,90 @@ def lancar():
     return jsonify({
         "mensagem": "Registro lan\u00e7ado com sucesso."
     })
+
+
+def mensagem_erro_gemini(erro):
+    """Explica ao usuario por que a chamada ao Gemini falhou."""
+
+    codigo = getattr(erro, "code", None)
+
+    if isinstance(erro, errors.APIError) and codigo in (429, 503):
+        return (
+            "O Gemini est\u00e1 sobrecarregado ou atingiu o limite de "
+            "uso. Aguarde alguns instantes e tente novamente."
+        )
+
+    if isinstance(erro, errors.APIError) and codigo in (400, 401, 403):
+        return (
+            "A chave da API Gemini foi recusada. "
+            "Verifique a chave informada."
+        )
+
+    return "N\u00e3o foi poss\u00edvel concluir a consulta. Tente novamente."
+
+
+@app.route("/consulta")
+@login_obrigatorio
+def consulta():
+    return render_template("consulta.html")
+
+
+@app.route("/consulta/perguntar", methods=["POST"])
+@login_obrigatorio
+def perguntar():
+    corpo = request.get_json(silent=True)
+    corpo = corpo if isinstance(corpo, dict) else {}
+
+    api_key = str(corpo.get("api_key") or "").strip()
+    pergunta = str(corpo.get("pergunta") or "").strip()
+    modo = corpo.get("modo")
+
+    if not api_key:
+        return jsonify({"erro": "Informe a chave da API Gemini."}), 400
+
+    if not pergunta:
+        return jsonify({"erro": "Digite uma pergunta."}), 400
+
+    if len(pergunta) > TAMANHO_MAXIMO_PERGUNTA:
+        return jsonify({
+            "erro": (
+                "A pergunta deve ter no m\u00e1ximo "
+                f"{TAMANHO_MAXIMO_PERGUNTA} caracteres."
+            )
+        }), 400
+
+    if modo not in MODOS:
+        return jsonify({"erro": "Escolha a forma de busca."}), 400
+
+    inicio = time.perf_counter()
+
+    try:
+        resultado = Agent3(api_key=api_key).consultar(pergunta, modo)
+    except Exception as erro:
+        return jsonify({"erro": mensagem_erro_gemini(erro)}), 500
+
+    resultado["tempo"] = round(time.perf_counter() - inicio, 1)
+
+    return jsonify(resultado)
+
+
+@app.route("/consulta/indice", methods=["GET", "POST"])
+@login_obrigatorio
+def indice():
+    if request.method == "POST":
+        corpo = request.get_json(silent=True)
+        corpo = corpo if isinstance(corpo, dict) else {}
+        api_key = str(corpo.get("api_key") or "").strip()
+
+        if not api_key:
+            return jsonify({"erro": "Informe a chave da API Gemini."}), 400
+
+        try:
+            Agent3(api_key=api_key).indexar()
+        except Exception as erro:
+            return jsonify({"erro": mensagem_erro_gemini(erro)}), 500
+
+    return jsonify(situacao_indice())
 
 
 if __name__ == "__main__":

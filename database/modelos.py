@@ -3,6 +3,7 @@ from sqlalchemy import (
     Date,
     ForeignKey,
     Integer,
+    LargeBinary,
     Numeric,
     String,
     Table,
@@ -128,3 +129,22 @@ class ParcelaContas(Base):
         MovimentoContas,
         back_populates="parcelas"
     )
+
+
+class EmbeddingMovimento(Base):
+    """
+    Indice vetorial da busca semantica (RAG com embeddings).
+    Guarda o vetor do texto que descreve cada movimento e o hash
+    desse texto, para saber quando o movimento mudou e precisa
+    ser indexado de novo.
+    """
+
+    __tablename__ = "embeddingmovimento"
+
+    id_movimento_contas = Column(
+        ForeignKey("movimentocontas.id"),
+        primary_key=True
+    )
+    hash_texto = Column(String(64), nullable=False)
+    # Vetor float32 serializado (array("f").tobytes()).
+    vetor = Column(LargeBinary, nullable=False)

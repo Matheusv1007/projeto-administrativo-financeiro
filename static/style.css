@@ -152,6 +152,32 @@ input[readonly] {
     font-size: 16px;
 }
 
+/* Consulta inteligente (RAG) */
+
+.indice-numero {
+    font-size: 28px;
+    font-weight: bold;
+}
+
+.indice-rotulo {
+    color: #59636e;
+    font-size: 14px;
+}
+
+.resposta-rag {
+    padding: 14px 16px;
+    white-space: pre-wrap;
+    border-left: 4px solid #0d6efd;
+    border-radius: 6px;
+    background: #f1f5fb;
+}
+
+.pontuacao-barra {
+    width: 90px;
+    height: 6px;
+    margin-bottom: 2px;
+}
+
 /* Login */
 
 .pagina-login {

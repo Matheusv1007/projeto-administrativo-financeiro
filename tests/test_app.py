@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 os.environ["DATABASE_URL"] = "sqlite://"
 
+from google.genai import errors
 from sqlalchemy import func, select
 
 from app import app
@@ -19,7 +20,13 @@ from database.modelos import (
     ParcelaContas,
     Pessoa
 )
-from services.lancamento_service import analisar_dados
+from services.lancamento_service import analisar_dados, lancar_registro
+from services.rag_service import (
+    atualizar_indice,
+    buscar_semantica,
+    buscar_simples,
+    situacao_indice
+)
 
 
 NOTA = {
@@ -499,6 +506,152 @@ class CadastrosTestCase(BaseTestCase):
                 select(func.count()).select_from(MovimentoContas)
             )
 
+
+def embedding_falso(textos, tipo_tarefa=None):
+    """Vetores previsiveis: eixo 0 = combustivel, 1 = filtro, 2 = outros."""
+
+    vetores = []
+
+    for texto in textos:
+        texto = texto.upper()
+
+        if "DIESEL" in texto or "COMBUST" in texto:
+            vetores.append([1.0, 0.0, 0.1])
+        elif "FILTRO" in texto:
+            vetores.append([0.0, 1.0, 0.1])
+        else:
+            vetores.append([0.0, 0.0, 1.0])
+
+    return vetores
+
+
+class ConsultaRagTestCase(BaseTestCase):
+
+    def setUp(self):
+        super().setUp()
+
+        diesel = copy.deepcopy(NOTA)
+        diesel["fornecedor"] = {
+            "razaoSocial": "POSTO TREVO COMBUSTIVEIS LTDA",
+            "fantasia": None,
+            "cnpj": "22.222.222/0001-00"
+        }
+        diesel["numeroNotaFiscal"] = "900191"
+        diesel["descricaoProdutos"] = ["OLEO DIESEL S10"]
+
+        inativa = copy.deepcopy(diesel)
+        inativa["numeroNotaFiscal"] = "555"
+
+        self.id_filtro = lancar_registro(NOTA)
+        self.id_diesel = lancar_registro(diesel)
+        id_inativa = lancar_registro(inativa)
+
+        with SessionLocal.begin() as sessao:
+            sessao.get(MovimentoContas, id_inativa).status = "INATIVO"
+
+    def perguntar(self, **corpo):
+        corpo = {"api_key": "chave", "modo": "simples", **corpo}
+        return self.client.post("/consulta/perguntar", json=corpo)
+
+    def test_busca_simples_encontra_palavras_e_ignora_inativas(self):
+        fontes = buscar_simples("Quais notas t\u00eam diesel?")
+
+        self.assertEqual([f["id"] for f in fontes], [self.id_diesel])
+        self.assertEqual(fontes[0]["numeroNotaFiscal"], "900191")
+        self.assertIn("OLEO DIESEL S10", fontes[0]["texto"])
+
+        # Sem palavra literal em comum, a busca simples nao acha nada.
+        self.assertEqual(buscar_simples("combust\u00edvel para os tratores"), [])
+
+    def test_indice_so_reindexa_contas_novas_ou_alteradas(self):
+        self.assertEqual(atualizar_indice(embedding_falso), 2)
+        self.assertEqual(atualizar_indice(embedding_falso), 0)
+        self.assertEqual(situacao_indice()["pendentes"], 0)
+
+        with SessionLocal.begin() as sessao:
+            sessao.get(MovimentoContas, self.id_filtro).descricao = "PNEU"
+
+        self.assertEqual(situacao_indice()["pendentes"], 1)
+        self.assertEqual(atualizar_indice(embedding_falso), 1)
+
+    @patch("services.rag_service.LOTE_EMBEDDINGS", 1)
+    def test_limite_do_gemini_mantem_lotes_ja_indexados(self):
+        chamadas = []
+
+        def gerar(textos):
+            chamadas.append(textos)
+
+            if len(chamadas) == 2:
+                raise errors.ClientError(429, {"error": {"message": "quota"}})
+
+            return embedding_falso(textos)
+
+        with self.assertRaises(errors.ClientError):
+            atualizar_indice(gerar)
+
+        self.assertEqual(situacao_indice()["indexadas"], 1)
+        self.assertEqual(atualizar_indice(embedding_falso), 1)
+
+    def test_busca_semantica_ordena_por_similaridade(self):
+        atualizar_indice(embedding_falso)
+
+        [vetor] = embedding_falso(["combust\u00edvel para as m\u00e1quinas"])
+        fontes = buscar_semantica(vetor)
+
+        self.assertEqual(
+            [f["id"] for f in fontes],
+            [self.id_diesel, self.id_filtro]
+        )
+        self.assertGreater(fontes[0]["pontuacao"], fontes[1]["pontuacao"])
+
+    def test_consulta_exige_login(self):
+        self.assertEqual(self.perguntar(pergunta="diesel").status_code, 401)
+
+    def test_consulta_valida_chave_e_modo(self):
+        self.fazer_login()
+
+        self.assertEqual(
+            self.perguntar(pergunta="diesel", api_key="").status_code, 400
+        )
+        self.assertEqual(
+            self.perguntar(pergunta="diesel", modo="outro").status_code, 400
+        )
+
+    @patch("agents.agent3.consulta_rag.GeminiService")
+    def test_consulta_semantica_envia_contas_recuperadas_ao_gemini(
+        self,
+        gemini_mock
+    ):
+        gemini = gemini_mock.return_value
+        gemini.gerar_embeddings.side_effect = embedding_falso
+        gemini.gerar_texto.return_value = "Conta #2, NF 900191."
+
+        self.fazer_login()
+        response = self.perguntar(
+            pergunta="combust\u00edvel para as m\u00e1quinas",
+            modo="semantico"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        resultado = response.get_json()
+        self.assertEqual(resultado["resposta"], "Conta #2, NF 900191.")
+        self.assertEqual(resultado["fontes"][0]["id"], self.id_diesel)
+
+        prompt = gemini.gerar_texto.call_args.args[0]
+        self.assertIn("OLEO DIESEL S10", prompt)
+        self.assertIn("combust\u00edvel para as m\u00e1quinas", prompt)
+
+    @patch("agents.agent3.consulta_rag.GeminiService")
+    def test_gemini_sobrecarregado_nao_culpa_a_chave(self, gemini_mock):
+        gemini_mock.return_value.gerar_texto.side_effect = errors.ServerError(
+            503, {"error": {"message": "overloaded"}}
+        )
+
+        self.fazer_login()
+        response = self.perguntar(pergunta="diesel")
+
+        self.assertEqual(response.status_code, 500)
+        self.assertIn("sobrecarregado", response.get_json()["erro"])
 
 
 if __name__ == "__main__":
